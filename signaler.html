@@ -97,6 +97,14 @@
              placeholder="Ex. : cuisine, chambre 12, orangerie…">
     </div>
 
+    <!-- autocomplete="name" : le téléphone peut proposer le nom, sans que
+         cette page ne l'enregistre. -->
+    <div class="field">
+      <label for="reporter">Qui êtes-vous ?</label>
+      <input type="text" id="reporter" maxlength="60" autocomplete="name" autocapitalize="words"
+             placeholder="Votre prénom">
+    </div>
+
     <div class="field">
       <div class="label" id="catLabel">Catégorie</div>
       <div class="cats" role="radiogroup" aria-labelledby="catLabel">
@@ -164,12 +172,14 @@
       t: token,
       problem: document.getElementById('problem').value.trim(),
       place: document.getElementById('place').value.trim(),
+      reporter: document.getElementById('reporter').value.trim(),
       cat: checked ? checked.value : '',
       website: document.getElementById('website').value
     };
     var manque = [];
     if (!payload.problem) manque.push('le problème');
     if (!payload.place) manque.push('le lieu');
+    if (!payload.reporter) manque.push('votre prénom');
     if (!payload.cat) manque.push('la catégorie');
     if (manque.length) return showError('Merci d\'indiquer ' + manque.join(', ').replace(/, ([^,]*)$/, ' et $1') + '.');
 
@@ -213,7 +223,10 @@
   });
 
   document.getElementById('again').addEventListener('click', function () {
+    // Même personne, autre problème : on garde son prénom.
+    var who = document.getElementById('reporter').value;
     form.reset();
+    document.getElementById('reporter').value = who;
     errBox.classList.remove('show');
     document.getElementById('done').style.display = 'none';
     form.style.display = '';
