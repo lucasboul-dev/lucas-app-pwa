@@ -11,8 +11,9 @@
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600&display=swap" rel="stylesheet">
   <!--
     Formulaire public de signalement, ouvert par le QR code affiché au
-    château. Il ne fait qu'une chose : envoyer un ticket au projet Apps
-    Script « Signalement », qui ne sait que créer (aucune lecture).
+    château. Il envoie un ticket au projet Apps Script « Signalement », qui
+    ne sait que créer, et lui demande les noms des lieux déjà connus pour
+    les proposer dans « Où ? » (seule lecture possible, avec le jeton).
     Le jeton est placé après le # dans le lien du QR code : il n'est donc
     jamais envoyé à GitHub ni écrit dans ce dépôt public.
     Les catégories doivent rester celles de TICKET_CATS (Code.gs de l'app).
@@ -76,6 +77,25 @@
       background: transparent; color: var(--gold); border: 1.5px solid var(--gold);
     }
     .bad { display: none; text-align: center; padding-top: 40px; color: var(--muted); font-size: 16px; line-height: 1.5; }
+    /* Lieux déjà connus, proposés sous « Où ? » */
+    .plc { position: relative; }
+    .plc input { padding-right: 46px; }
+    .plc-open {
+      position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 38px; height: 38px;
+      border: 0; border-radius: 10px; background: transparent; color: var(--gold); font-size: 16px; cursor: pointer;
+    }
+    .plc-open[hidden] { display: none; }
+    .sugg {
+      display: none; margin-top: 6px; max-height: 264px; overflow-y: auto; -webkit-overflow-scrolling: touch;
+      background: var(--card2); border: 1.5px solid var(--border); border-radius: 14px; padding: 4px;
+    }
+    .sugg.open { display: block; }
+    .sugg button {
+      display: block; width: 100%; text-align: left; font: inherit; font-size: 16px; color: var(--cream);
+      background: transparent; border: 0; border-radius: 10px; padding: 12px 12px; cursor: pointer;
+    }
+    .sugg button:hover, .sugg button:focus { background: rgba(201,168,76,0.14); outline: none; }
+    .hint { color: var(--muted); font-size: 13px; margin-top: 6px; }
   </style>
 </head>
 <body>
@@ -93,8 +113,14 @@
 
     <div class="field">
       <label for="place">Où ?</label>
-      <input type="text" id="place" maxlength="120" autocomplete="off"
-             placeholder="Ex. : cuisine, chambre 12, orangerie…">
+      <div class="plc">
+        <input type="text" id="place" maxlength="120" autocomplete="off" role="combobox"
+               aria-autocomplete="list" aria-controls="sugg" aria-expanded="false"
+               placeholder="Ex. : cuisine, chambre 12, orangerie…">
+        <button type="button" class="plc-open" id="plcOpen" aria-label="Voir les lieux" hidden>▾</button>
+      </div>
+      <div class="sugg" id="sugg" role="listbox" aria-label="Lieux déjà connus"></div>
+      <div class="hint" id="plcHint" hidden>Choisissez un lieu de la liste, ou écrivez-en un autre.</div>
     </div>
 
     <!-- autocomplete="name" : le téléphone peut proposer le nom, sans que
@@ -152,6 +178,97 @@
     form.style.display = 'none';
     document.getElementById('bad').style.display = 'block';
   }
+
+  /* ── Lieux déjà connus ──
+     La liste vient du projet Signalement (les noms seulement, contre le
+     jeton) ; la dernière reçue est gardée sur le téléphone pour s'afficher
+     tout de suite. Sans liste, « Où ? » reste un simple champ libre, et on
+     peut toujours écrire un lieu qui n'y est pas (« chambre 12 »). */
+  var placeInput = document.getElementById('place');
+  var sugg = document.getElementById('sugg');
+  var plcOpen = document.getElementById('plcOpen');
+  var knownPlaces = [];
+
+  function norm(s) {
+    return String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ').trim();
+  }
+  function setPlaces(list) {
+    knownPlaces = (Array.isArray(list) ? list : []).filter(function (n) { return typeof n === 'string' && n; });
+    plcOpen.hidden = !knownPlaces.length;
+    document.getElementById('plcHint').hidden = !knownPlaces.length;
+  }
+  try { setPlaces(JSON.parse(localStorage.getItem('vdc-signal-places') || '[]')); } catch (e) {}
+  if (token) {
+    // Requête simple, sans cookie : rien ne relie le téléphone à un compte Google.
+    fetch(ENDPOINT + '?action=places&t=' + encodeURIComponent(token))
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        if (!res || !res.ok || !Array.isArray(res.places)) return;
+        setPlaces(res.places);
+        try { localStorage.setItem('vdc-signal-places', JSON.stringify(res.places)); } catch (e) {}
+        if (document.activeElement === placeInput) showSugg();
+      })
+      .catch(function () {});
+  }
+
+  /* Chaque mot tapé doit commencer un mot du lieu (ou s'y trouver) :
+     « egl » trouve « Salle de bain Églantier ». */
+  function matches(q) {
+    var words = norm(q).split(' ').filter(Boolean);
+    if (!words.length) return knownPlaces.slice();
+    var first = [], others = [];
+    knownPlaces.forEach(function (n) {
+      var k = norm(n), kw = k.split(' ');
+      var ok = words.every(function (w) {
+        return kw.some(function (x) { return x.indexOf(w) === 0; }) || k.indexOf(w) !== -1;
+      });
+      if (ok) (k.indexOf(words[0]) === 0 ? first : others).push(n);
+    });
+    return first.concat(others);
+  }
+  var hideTimer = null;
+  function showSugg(all) {
+    clearTimeout(hideTimer);   // une fermeture en attente ne referme pas ce qu'on ouvre
+    var q = all ? '' : placeInput.value;
+    var list = matches(q);
+    // Lieu déjà écrit en entier : rien de plus à proposer.
+    if (!list.length || (q && list.length === 1 && norm(list[0]) === norm(q))) { hideSugg(); return; }
+    sugg.innerHTML = '';
+    list.forEach(function (n) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'option');
+      b.textContent = n;
+      b.addEventListener('click', function () { placeInput.value = n; hideSugg(); });
+      sugg.appendChild(b);
+    });
+    sugg.classList.add('open');
+    placeInput.setAttribute('aria-expanded', 'true');
+  }
+  function hideSugg() {
+    sugg.classList.remove('open');
+    placeInput.setAttribute('aria-expanded', 'false');
+  }
+  placeInput.addEventListener('input', function () { showSugg(); });
+  placeInput.addEventListener('focus', function () { showSugg(); });
+  placeInput.addEventListener('keydown', function (e) { if (e.key === 'Escape') hideSugg(); });
+  // Toucher la liste ne doit pas faire perdre le champ avant le choix.
+  sugg.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  plcOpen.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  plcOpen.addEventListener('click', function () {
+    if (sugg.classList.contains('open')) hideSugg();
+    else { placeInput.focus(); showSugg(true); }
+  });
+  placeInput.addEventListener('blur', function () {
+    hideTimer = setTimeout(hideSugg, 150);
+    // Écrit à la main mais déjà connu : on reprend son nom exact. Même
+    // règle que l'app : « le cottage » = « Cottage ».
+    var key = function (s) { return norm(s).replace(/^(l|le|la|les) /, ''); };
+    var k = key(placeInput.value);
+    var same = k && knownPlaces.filter(function (n) { return key(n) === k; })[0];
+    if (same) placeInput.value = same;
+  });
 
   function showError(msg) {
     errBox.textContent = msg;
@@ -226,6 +343,7 @@
     // Même personne, autre problème : on garde son prénom.
     var who = document.getElementById('reporter').value;
     form.reset();
+    hideSugg();
     document.getElementById('reporter').value = who;
     errBox.classList.remove('show');
     document.getElementById('done').style.display = 'none';
